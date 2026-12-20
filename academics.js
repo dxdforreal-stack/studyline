@@ -1,0 +1,47 @@
+/* Offline academic analytics. Every score is derived from records the student entered. */
+window.StudylineAcademic = (() => {
+  const mastery=['Not Studied','Learning','Basic Understanding','Needs Practice','Confident','Exam Ready'];
+  const rank=s=>Math.max(0,mastery.indexOf(s||'Not Studied'));
+  const avg=a=>a.length?a.reduce((n,x)=>n+x,0)/a.length:null;
+  const pct=(n,d)=>d?Math.round(n/d*100):null;
+  function topicReadiness(subject){const topics=(subject.chapters||[]).flatMap(c=>(c.topics||[]).map(t=>typeof t==='string'?{name:t,masteryStatus:'Not Studied'}:t));if(!topics.length)return {assessed:false,value:null,count:0,ready:0};return {assessed:true,value:Math.round(avg(topics.map(t=>Math.min(rank(t.masteryStatus||'Not Studied'),rank(confidenceMap(t.confidence)))))/5*100),count:topics.length,ready:topics.filter(t=>['Exam Ready','Confident'].includes(t.masteryStatus)&&t.confidence==='comfortable').length}}
+  function confidenceMap(c){return ({comfortable:'Confident','needs-practice':'Needs Practice',difficult:'Learning','not-understood':'Learning'})[c]||'Not Studied'}
+  function readiness(subject,tasks=[],mistakes=[],practice=[],revisions=[],mockTests=[]){
+    const chapters=subject.chapters||[];
+    const syllabus=chapters.length?{assessed:true,value:pct(chapters.filter(c=>['Exam Ready','Fully Prepared'].includes(c.status)).length,chapters.length)}:{assessed:false,value:null};
+    const concept=topicReadiness(subject),sessions=practice.filter(p=>p.subjectId===subject.id),attempted=sessions.reduce((n,p)=>n+(Number(p.attempted)||0),0),correct=sessions.reduce((n,p)=>n+(Number(p.correct)||0),0);
+    const covered=new Set(sessions.map(p=>p.chapter).filter(Boolean));
+    const practiceResult=sessions.length&&attempted>0?{assessed:true,value:chapters.length?pct(covered.size,chapters.length):100,accuracy:pct(correct,attempted),sessions:sessions.length,attempted,covered:covered.size}:{assessed:false,value:null,accuracy:null};
+    const revs=revisions.filter(r=>r.subjectId===subject.id),revisionTasks=tasks.filter(t=>t.subjectId===subject.id&&(t.type==='revision'||/revision/i.test(t.title||''))),untrackedTasks=revisionTasks.filter(t=>!revs.some(r=>r.taskId===t.id)),revisionTotal=revs.length+untrackedTasks.length,revisionDone=revs.filter(r=>r.completed).length+untrackedTasks.filter(t=>t.status==='completed').length;
+    const revisionResult=revisionTotal?{assessed:true,value:pct(revisionDone,revisionTotal),count:revisionTotal}:{assessed:false,value:null};
+    const tests=mockTests.filter(t=>t.subjectId===subject.id&&Number(t.maxMarks)>0&&Number.isFinite(Number(t.marksObtained))),mockResult=tests.length?{assessed:true,value:Math.round(avg(tests.map(t=>100*Number(t.marksObtained)/Number(t.maxMarks)))),count:tests.length}:{assessed:false,value:null};
+    const subjectMistakes=mistakes.filter(m=>m.subjectId===subject.id),mistakeResult=subjectMistakes.length?{assessed:true,value:pct(subjectMistakes.filter(m=>m.corrected).length,subjectMistakes.length),open:subjectMistakes.filter(m=>!m.corrected).length}:{assessed:false,value:null};
+    const components={syllabus,conceptual:concept,practice:practiceResult,revision:revisionResult,mock:mockResult,mistakes:mistakeResult},all=Object.values(components),overall=all.every(x=>x.assessed&&x.value!==null)?Math.round(avg(all.map(x=>x.value))):null;
+    return {subjectId:subject.id,name:subject.name,components,overall,status:overall===null?'insufficient evidence':overall>=80?'strong':overall>=55?'developing':'needs attention',evidence:{topicCount:concept.count,practiceSessions:sessions.length,mistakes:subjectMistakes.length,revisionRecords:revisionTotal,mockTests:tests.length}};
+  }
+  function weaknessRecords(subjects,mistakes,practice,tasks,today){
+    const out=[];
+    for(const s of subjects){
+      for(const c of s.chapters||[]){
+        for(const topic of c.topics||[]){
+          const t=typeof topic==='string'?{name:topic,masteryStatus:'Not Studied'}:topic;
+          const name=t.name||'Topic',master=t.masteryStatus||'Not Studied',confidence=confidenceMap(t.confidence),ms=rank(confidence)<rank(master)?confidence:master;
+          const linked=mistakes.filter(m=>m.subjectId===s.id&&m.chapter===c.name&&(!m.topic||m.topic===name));
+          const repeat=linked.length>=2,oldRevision=t.lastRevised&&daysBetween(t.lastRevised,today)>14;
+          const topicPractice=(t.practiceHistory||[]).length||practice.filter(p=>p.subjectId===s.id&&p.chapter===c.name&&p.topic===name).length,slips=tasks.filter(task=>task.subjectId===s.id&&task.chapter===c.name&&(!task.topic||task.topic===name)&&(task.postponements||0)>=2).length;
+          const low=['Not Studied','Learning','Needs Practice'].includes(ms),noPractice=['Confident','Exam Ready'].includes(ms)&&!topicPractice;
+          if(low||repeat||oldRevision||noPractice||slips){
+            const category=repeat?(linked.at(-1)?.category||'Repeated mistakes'):slips?'Repeated postponement':low?'Conceptual understanding':oldRevision?'Revision overdue':'Practice evidence';
+            out.push({subjectId:s.id,subject:s.name,chapter:c.name,topic:name,mastery:ms,category,reason:repeat?`${linked.length} related mistakes recorded.`:slips?`${slips} related tasks postponed repeatedly.`:oldRevision?`Last revised ${daysBetween(t.lastRevised,today)} days ago.`:noPractice?'Marked confident without recorded question practice.':`Current mastery is ${ms}.`,mistakes:linked.length,topicId:t.id});
+          }
+        }
+      }
+      for(const m of mistakes.filter(m=>m.subjectId===s.id&&!m.corrected))out.push({subjectId:s.id,subject:s.name,chapter:m.chapter,topic:m.topic||m.questionRef||m.title,mastery:'Needs Practice',category:m.category||'Uncorrected mistake',reason:`Mistake recorded ${m.date||'without a date'} and not marked corrected.`,mistakes:1,mistakeId:m.id});
+    }
+    return out;
+  }
+  function insights(subjects,tasks,mistakes,practice,mockTests,revisions,today,examDates={}){const out=[];for(const s of subjects){const pending=(s.chapters||[]).filter(c=>!['Exam Ready','Fully Prepared'].includes(c.status)).length,open=mistakes.filter(m=>m.subjectId===s.id&&!m.corrected).length,ps=practice.filter(p=>p.subjectId===s.id),accuracy=ps.reduce((n,p)=>n+(Number(p.correct)||0),0),attempted=ps.reduce((n,p)=>n+(Number(p.attempted)||0),0);if(pending)out.push({subjectId:s.id,title:`${s.name}: ${pending} chapters not marked exam-ready`,why:'Chapter stages remain incomplete in the syllabus tracker.',evidence:`${pending} of ${(s.chapters||[]).length} chapters remain.`,action:'Update the chapter stages after checking the current course outline.'});const exam=examDates[s.id],days=exam?daysBetween(today,exam):null;if(exam&&days>=0&&days<=21&&pending)out.push({subjectId:s.id,title:`${s.name}: exam in ${days} days with chapters still in progress`,why:'The examination date is close relative to the unfinished syllabus.',evidence:`${pending} chapters are not marked exam-ready; exam date ${exam}.`,action:'Review the chapter queue and protect final revision time.'});if(open)out.push({subjectId:s.id,title:`${s.name}: ${open} uncorrected mistake${open===1?'':'s'}`,why:'Uncorrected mistakes may recur in later practice.',evidence:`${open} open of ${mistakes.filter(m=>m.subjectId===s.id).length} recorded mistakes.`,action:'Review the mistake notebook and mark corrections when you can solve them unaided.'});if(attempted>=5&&accuracy/attempted<.6)out.push({subjectId:s.id,title:`${s.name}: practice accuracy is below 60%`,why:'Recorded results suggest this area needs targeted review.',evidence:`${accuracy}/${attempted} correct across ${ps.length} sessions.`,action:'Revisit the underlying concept, then try a short practice set.'});let scores=mockTests.filter(t=>t.subjectId===s.id&&Number.isFinite(Number(t.marksObtained))&&Number(t.maxMarks)>0).sort((a,b)=>a.date.localeCompare(b.date));if(scores.length>=2){let first=100*Number(scores[0].marksObtained)/Number(scores[0].maxMarks),last=100*Number(scores.at(-1).marksObtained)/Number(scores.at(-1).maxMarks),delta=Math.round(last-first);out.push({subjectId:s.id,title:`${s.name}: mock score ${delta>=0?'improved':'declined'} ${Math.abs(delta)} percentage points`,why:'This compares your earliest and latest entered test.',evidence:`${scores[0].name}: ${Math.round(first)}% → ${scores.at(-1).name}: ${Math.round(last)}%.`,action:'Review chapter coverage and mistake patterns from the latest test.'})}}return out}
+  function daysBetween(a,b){let x=Date.parse(String(a).slice(0,10)+'T00:00:00Z'),y=Date.parse(String(b).slice(0,10)+'T00:00:00Z');return Number.isFinite(x)&&Number.isFinite(y)?Math.floor((y-x)/86400000):0}
+  function report(subjects,tasks,practice,mockTests,revisions,mistakes,period){const cutoff=period==='month'?30:7;const start=new Date(Date.now()-cutoff*86400000).toISOString().slice(0,10);return {period,start,completed:tasks.filter(t=>t.status==='completed'&&String(t.completedAt||t.date).slice(0,10)>=start).length,correctedMistakes:mistakes.filter(m=>m.corrected&&String(m.correctedAt||m.date||'')>=start).length,revisions:revisions.filter(r=>r.completed&&String(r.date||'')>=start).length,practiceSessions:practice.filter(p=>p.date>=start).length,mockTests:mockTests.filter(t=>t.date>=start),subjectReadiness:subjects.map(s=>readiness(s,tasks,mistakes,practice,revisions,mockTests)),openMistakes:mistakes.filter(m=>!m.corrected).length};}
+  return {mastery,rank,topicReadiness,readiness,weaknessRecords,insights,report,daysBetween};
+})();

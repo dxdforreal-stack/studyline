@@ -1,0 +1,11 @@
+'use strict';
+const fs=require('node:fs');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const dir=path.resolve('dist/linux');
+if(!fs.existsSync(dir))throw new Error('No Linux build output found. Run npm run dist:linux first.');
+const files=fs.readdirSync(dir).filter(name=>/\.(AppImage|flatpak|deb|rpm)$/.test(name)).sort();
+if(!files.length)throw new Error('No AppImage, Flatpak, DEB or RPM artifacts were produced.');
+const lines=files.map(name=>`${crypto.createHash('sha256').update(fs.readFileSync(path.join(dir,name))).digest('hex')}  ${name}`);
+fs.writeFileSync(path.join(dir,'SHA256SUMS'),lines.join('\n')+'\n');
+console.log(`Wrote SHA256SUMS for ${files.length} package(s).`);
